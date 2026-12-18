@@ -1,5 +1,6 @@
 mod aggregate;
 mod dex;
+mod formats;
 mod i18n;
 mod icons;
 mod limitless;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
+use formats::{Format, Formats};
 
 /// Pipeline de datos de kRustle: Limitless → JSON estáticos para la web.
 #[derive(Parser)]
@@ -35,7 +37,7 @@ enum Command {
         #[command(flatten)]
         build: BuildArgs,
     },
-    /// Genera los sprites (WebP) que falten para las especies de los datos del formato.
+    /// Genera los sprites (WebP) que falten para las especies de los datos de los formatos.
     Sprites {
         #[command(flatten)]
         common: CommonArgs,
@@ -65,9 +67,9 @@ enum Command {
 
 #[derive(Args)]
 struct CommonArgs {
-    /// Código de formato de Limitless (M-A, M-B, M-C...).
-    #[arg(long, default_value = "M-C")]
-    format: String,
+    /// Solo este formato (M-C, M-D...) [por defecto: todos los de pipeline/formats.json].
+    #[arg(long)]
+    format: Option<String>,
     /// Directorio de caché [por defecto: pipeline/cache].
     #[arg(long)]
     cache: Option<PathBuf>,
@@ -132,12 +134,28 @@ fn warn(message: &str) {
     }
 }
 
+fn load_formats() -> Result<Formats> {
+    Formats::load(&repo_root().join("pipeline/formats.json"))
+}
+
+/// Los formatos con los que trabajar, del más nuevo al más antiguo.
+fn selected<'a>(common: &CommonArgs, formats: &'a Formats) -> Result<Vec<&'a Format>> {
+    Ok(match &common.format {
+        Some(id) => vec![formats.get(id)?],
+        None => formats.all().iter().rev().collect(),
+    })
+}
+
 fn run_fetch(common: &CommonArgs, args: &FetchArgs) -> Result<()> {
     let cache = cache_dir(common);
+    let formats = load_formats()?;
+    let selected = selected(common, &formats)?;
     dex::ensure_downloaded(&cache, args.refresh_dex)?;
+    let ids: Vec<&str> = selected.iter().map(|f| f.id.as_str()).collect();
     limitless::fetch(
         &cache,
-        &common.format,
+        &formats,
+        &ids,
         &limitless::FetchOptions {
             min_players: common.min_players,
             settle_days: args.settle_days,
@@ -145,10 +163,12 @@ fn run_fetch(common: &CommonArgs, args: &FetchArgs) -> Result<()> {
         },
     )?;
     // Los SP de Smogon son opcionales (sin ellos la web los estima): que no bloqueen el resto.
-    if let Err(e) = smogon::fetch(&cache, &common.format) {
-        warn(&format!(
-            "Smogon no responde ({e:#}): se usan las estadísticas ya descargadas, si las hay"
-        ));
+    for id in ids {
+        if let Err(e) = smogon::fetch(&cache, id) {
+            warn(&format!(
+                "Smogon no responde ({e:#}): se usan las estadísticas de {id} ya descargadas, si las hay"
+            ));
+        }
     }
     Ok(())
 }
@@ -161,7 +181,8 @@ fn data_dir(args: &BuildArgs) -> PathBuf {
 
 fn run_build(common: &CommonArgs, args: &BuildArgs) -> Result<()> {
     let cache = cache_dir(common);
-    let format_dir = data_dir(args).join(&common.format);
+    let formats = load_formats()?;
+    let selected = selected(common, &formats)?;
     let dex = dex::Dex::load(&cache)?;
     let roster = roster::load(&cache, &dex)?;
     if let Some(roster) = &roster {
@@ -171,25 +192,67 @@ fn run_build(common: &CommonArgs, args: &BuildArgs) -> Result<()> {
             roster.items.len(),
             roster.moves.len()
         );
-        limitless::write_atomic(
-            &format_dir.join("roster.json"),
-            serde_json::to_string(roster)?,
-        )?;
     }
     // Nombres traducidos para la web (comunes a todos los formatos).
     i18n::build(&cache, &dex, roster.as_ref(), &data_dir(args))?;
-    aggregate::build(
-        &cache_dir(common),
-        &repo_root().join("pipeline/aliases.json"),
-        &data_dir(args),
-        &common.format,
-        roster.as_ref(),
-        &aggregate::BuildOptions {
-            min_players: common.min_players,
-            half_life_days: args.half_life_days,
-            min_meta_overlap: args.min_meta_overlap,
-            accept_drop: args.accept_drop,
-        },
+    let options = aggregate::BuildOptions {
+        min_players: common.min_players,
+        half_life_days: args.half_life_days,
+        min_meta_overlap: args.min_meta_overlap,
+        accept_drop: args.accept_drop,
+    };
+    for (i, format) in selected.iter().enumerate() {
+        let built = aggregate::build(
+            &cache,
+            &repo_root().join("pipeline/aliases.json"),
+            &data_dir(args),
+            &formats,
+            &format.id,
+            roster.as_ref(),
+            &options,
+        );
+        match built {
+            Ok(true) => {
+                if let Some(roster) = &roster {
+                    limitless::write_atomic(
+                        &data_dir(args).join(&format.id).join("roster.json"),
+                        serde_json::to_string(roster)?,
+                    )?;
+                }
+            }
+            Ok(false) => {}
+            // El vigente es lo que usa la web por defecto: si falla, no se publica. Uno anterior
+            // que falla se queda fuera y se avisa.
+            Err(e) if i > 0 => warn(&format!("{}: no se genera ({e:#})", format.id)),
+            Err(e) => return Err(e),
+        }
+    }
+    write_index(&formats, &data_dir(args))
+}
+
+/// `index.json`: los formatos con datos, del más nuevo al más antiguo. El primero es el que la
+/// web carga por defecto; los demás se eligen desde Meta.
+fn write_index(formats: &Formats, out: &Path) -> Result<()> {
+    let available: Vec<&str> = formats
+        .all()
+        .iter()
+        .rev()
+        .map(|f| f.id.as_str())
+        .filter(|id| out.join(id).join("meta.json").exists())
+        .collect();
+    let Some(current) = available.first() else {
+        anyhow::bail!("ningún formato tiene datos");
+    };
+    println!(
+        "Formato vigente: {current} (con datos: {})",
+        available.join(", ")
+    );
+    limitless::write_atomic(
+        &out.join("index.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "current": current,
+            "formats": available,
+        }))?,
     )
 }
 
@@ -198,11 +261,14 @@ fn run_sprites(common: &CommonArgs, build: &BuildArgs, args: &SpriteArgs) -> Res
         .sprites_out
         .clone()
         .unwrap_or_else(|| repo_root().join("web/public/sprites"));
-    sprites::build(
-        &cache_dir(common),
-        &data_dir(build).join(&common.format),
-        &out,
-    )
+    let formats = load_formats()?;
+    for format in selected(common, &formats)? {
+        let dir = data_dir(build).join(&format.id);
+        if dir.join("meta.json").exists() {
+            sprites::build(&cache_dir(common), &dir, &out)?;
+        }
+    }
+    Ok(())
 }
 
 fn cache_dir(common: &CommonArgs) -> PathBuf {

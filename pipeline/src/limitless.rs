@@ -3,6 +3,7 @@
 //! La API permite 50 peticiones cada 5 minutos, así que todo lo descargado se guarda
 //! y solo se piden los torneos nuevos.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -16,6 +17,8 @@ use reqwest::blocking::Client as HttpClient;
 use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use crate::formats::{CUSTOM, Formats, Source};
 
 const BASE_URL: &str = "https://play.limitlesstcg.com/api";
 const PAGE_SIZE: usize = 100;
@@ -101,30 +104,21 @@ static EXCLUDED_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(mono\s?-?types?|uu|nu|ru|lc|little\s?cup|draft|randoms?|anything\s?goes)\b")
         .unwrap()
 });
-static REGULATION_IN_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bM-([A-Z])\b").unwrap());
-
-/// Devuelve por qué un torneo no debe usarse, o `None` si es válido.
-pub fn exclusion_reason(t: &Tournament, format: &str, min_players: u32) -> Option<String> {
-    if t.format.as_deref() != Some(format) {
-        return Some(format!("formato {:?}", t.format));
-    }
+/// Devuelve por qué un torneo no debe usarse para el formato `format`, o `None` si es válido.
+pub fn exclusion_reason(
+    t: &Tournament,
+    format: &str,
+    formats: &Formats,
+    min_players: u32,
+) -> Option<String> {
     if t.players < min_players {
         return Some(format!("menos de {min_players} jugadores"));
     }
     if let Some(m) = EXCLUDED_NAME.find(&t.name) {
         return Some(format!("variante en el nombre ({})", m.as_str()));
     }
-    // Organizadores que etiquetan mal el formato: "Reg M-C" publicado como M-B, etc.
-    let format_letter = format.strip_prefix("M-").map(str::to_ascii_uppercase);
-    if let Some(letter) = format_letter {
-        for cap in REGULATION_IN_NAME.captures_iter(&t.name) {
-            if cap[1].to_ascii_uppercase() != letter {
-                return Some(format!("el nombre indica otra regulación (M-{})", &cap[1]));
-            }
-        }
-    }
-    None
+    // Código de Limitless, reglamento en el nombre y fecha (ver `formats.rs`).
+    formats.mismatch(t, format)
 }
 
 // ---------------------------------------------------------------------------
@@ -142,8 +136,9 @@ impl Cache {
         }
     }
 
-    fn list_path(&self, format: &str) -> PathBuf {
-        self.root.join(format!("tournaments-{format}.json"))
+    /// Lista de torneos de un código de formato de Limitless (M-C, CUSTOM...).
+    fn list_path(&self, code: &str) -> PathBuf {
+        self.root.join(format!("tournaments-{code}.json"))
     }
 
     fn tournament_dir(&self, id: &str) -> PathBuf {
@@ -155,8 +150,21 @@ impl Cache {
         self.tournament_dir(id).join("pairings.json").exists()
     }
 
-    pub fn load_list(&self, format: &str) -> Result<Vec<Tournament>> {
-        read_json(&self.list_path(format))
+    /// Torneos candidatos a un formato: los de sus listas de Limitless, sin repetir.
+    pub fn load_candidates(&self, formats: &Formats, format: &str) -> Result<Vec<Tournament>> {
+        let mut seen = HashSet::new();
+        let mut list = Vec::new();
+        for source in formats.sources(format) {
+            let path = self.list_path(&source.code);
+            // CUSTOM es un añadido: sin su lista se sigue con el resto.
+            if source.code == CUSTOM && !path.exists() {
+                crate::warn(&format!("{format}: falta la lista de torneos CUSTOM"));
+                continue;
+            }
+            let batch: Vec<Tournament> = read_json(&path)?;
+            list.extend(batch.into_iter().filter(|t| seen.insert(t.id.clone())));
+        }
+        Ok(list)
     }
 
     pub fn load_standings(&self, id: &str) -> Result<Vec<Standing>> {
@@ -263,50 +271,84 @@ pub struct FetchOptions {
 /// Fallos seguidos a partir de los cuales se da la API por caída y se deja para la próxima ejecución.
 const MAX_CONSECUTIVE_FAILURES: usize = 3;
 
-/// Descarga los torneos nuevos. Si Limitless falla pero ya hay datos en caché no es un error:
-/// se avisa y se sigue con lo descargado, para que una caída de la API no impida desplegar.
-pub fn fetch(cache_root: &Path, format: &str, opts: &FetchOptions) -> Result<()> {
+/// Descarga los torneos nuevos de los formatos `ids`, los más recientes primero. Si Limitless
+/// falla pero ya hay datos en caché no es un error: se avisa y se sigue con lo descargado, para que
+/// una caída de la API no impida desplegar.
+pub fn fetch(
+    cache_root: &Path,
+    formats: &Formats,
+    ids: &[&str],
+    opts: &FetchOptions,
+) -> Result<()> {
     let client = Client::new()?;
     let cache = Cache::new(cache_root);
 
-    let list = match fetch_list(&client, format) {
-        Ok(list) => {
-            write_atomic(&cache.list_path(format), &serde_json::to_string(&list)?)?;
-            list
+    // Cada lista de Limitless se pide una vez, desde lo más antiguo que necesite algún formato.
+    let mut sources: Vec<Source> = Vec::new();
+    for id in ids {
+        for source in formats.sources(id) {
+            match sources.iter_mut().find(|s| s.code == source.code) {
+                Some(s) => s.since = s.since.min(source.since),
+                None => sources.push(source),
+            }
         }
-        Err(e) if cache.list_path(format).exists() => {
-            crate::warn(&format!(
-                "Limitless no responde ({e:#}): se usan los torneos ya descargados"
-            ));
-            return Ok(());
+    }
+    for source in &sources {
+        let path = cache.list_path(&source.code);
+        match fetch_list(&client, source) {
+            Ok(list) => {
+                let list = merge_lists(list, read_json(&path).unwrap_or_default());
+                write_atomic(&path, serde_json::to_string(&list)?)?;
+            }
+            Err(e) if path.exists() || source.code == CUSTOM => crate::warn(&format!(
+                "Limitless no responde ({e:#}): se usan los torneos {} ya descargados",
+                source.code
+            )),
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
-    };
+    }
 
     let now = Utc::now();
     let settled = |t: &Tournament| {
         t.date()
             .is_some_and(|d| (now - d).num_days() >= opts.settle_days)
     };
-    let pending: Vec<&Tournament> = list
-        .iter()
-        .filter(|t| exclusion_reason(t, format, opts.min_players).is_none())
-        .filter(|t| settled(t) && !cache.is_complete(&t.id))
-        .take(opts.max_tournaments.unwrap_or(usize::MAX))
-        .collect();
+    let mut seen = HashSet::new();
+    let mut pending: Vec<(&str, Tournament)> = Vec::new();
+    for id in ids {
+        let list = match cache.load_candidates(formats, id) {
+            Ok(list) => list,
+            Err(_) => continue,
+        };
+        for t in list {
+            if exclusion_reason(&t, id, formats, opts.min_players).is_none()
+                && settled(&t)
+                && !cache.is_complete(&t.id)
+                && seen.insert(t.id.clone())
+            {
+                pending.push((id, t));
+            }
+        }
+    }
+    // Lo más reciente primero: el formato vigente no espera a que se complete uno antiguo.
+    pending.sort_by(|a, b| b.1.date.cmp(&a.1.date));
+    pending.truncate(opts.max_tournaments.unwrap_or(usize::MAX));
 
     println!(
-        "{} torneos {format} en Limitless, {} por descargar",
-        list.len(),
-        pending.len()
+        "{} por descargar ({})",
+        pending.len(),
+        ids.iter()
+            .map(|id| format!("{id}: {}", pending.iter().filter(|(f, _)| f == id).count()))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
 
     // Un torneo que falla no debe bloquear a los demás: se salta y se reintenta en la próxima
     // ejecución (no queda marcado como completo).
     let mut consecutive_failures = 0;
-    for (i, t) in pending.iter().enumerate() {
+    for (i, (format, t)) in pending.iter().enumerate() {
         println!(
-            "[{}/{}] {} ({} jugadores)",
+            "[{}/{}] {format}: {} ({} jugadores)",
             i + 1,
             pending.len(),
             t.name,
@@ -333,14 +375,33 @@ pub fn fetch(cache_root: &Path, format: &str, opts: &FetchOptions) -> Result<()>
     Ok(())
 }
 
-fn fetch_list(client: &Client, format: &str) -> Result<Vec<Tournament>> {
+/// Lo recién pedido manda, pero no se pierde lo que ya estaba: con `since` solo se piden las
+/// páginas recientes, y un formato puede necesitar la lista entera.
+fn merge_lists(fresh: Vec<Tournament>, cached: Vec<Tournament>) -> Vec<Tournament> {
+    let ids: HashSet<String> = fresh.iter().map(|t| t.id.clone()).collect();
+    let mut list = fresh;
+    list.extend(cached.into_iter().filter(|t| !ids.contains(&t.id)));
+    list.sort_by(|a, b| b.date.cmp(&a.date));
+    list
+}
+
+/// La lista de Limitless viene de la más reciente a la más antigua: con `since` se deja de pedir
+/// páginas al pasar esa fecha (CUSTOM tiene años de torneos que no hacen falta).
+fn fetch_list(client: &Client, source: &Source) -> Result<Vec<Tournament>> {
+    let code = &source.code;
     let mut list = Vec::new();
     for page in 1.. {
         let text = client.get(&format!(
-            "/tournaments?game=VGC&format={format}&limit={PAGE_SIZE}&page={page}"
+            "/tournaments?game=VGC&format={code}&limit={PAGE_SIZE}&page={page}"
         ))?;
         let batch: Vec<Tournament> = serde_json::from_str(&text)?;
-        let done = batch.len() < PAGE_SIZE;
+        let done = batch.len() < PAGE_SIZE
+            || source.since.is_some_and(|since| {
+                batch
+                    .last()
+                    .and_then(Tournament::date)
+                    .is_some_and(|d| d < since)
+            });
         list.extend(batch);
         if done {
             break;
@@ -380,14 +441,17 @@ mod tests {
 
     #[test]
     fn excludes_variants_and_mislabeled_tournaments() {
-        let ok = |name: &str| exclusion_reason(&tournament(name, "M-C", 32), "M-C", 8).is_none();
+        let formats =
+            Formats::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("formats.json")).unwrap();
+        let reason = |t: &Tournament| exclusion_reason(t, "M-C", &formats, 8);
+        let ok = |name: &str| reason(&tournament(name, "M-C", 32)).is_none();
         assert!(ok("Pokepal Smackdown #163 (Champions) (Reg M-C)"));
         assert!(ok("Stallcelth's Kick-off Tournament"));
         assert!(!ok("Copa Oak Stadium #12 - MonoType - R$ 50"));
         assert!(!ok("VGC UU Regulation M-C Kickoff"));
         assert!(!ok("Late Reg M-B Cup"));
-        assert!(exclusion_reason(&tournament("Weekly", "M-B", 32), "M-C", 8).is_some());
-        assert!(exclusion_reason(&tournament("Weekly", "M-C", 4), "M-C", 8).is_some());
+        assert!(reason(&tournament("Weekly", "M-B", 32)).is_some());
+        assert!(reason(&tournament("Weekly", "M-C", 4)).is_some());
     }
 
     #[test]

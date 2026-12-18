@@ -1,0 +1,9 @@
+{
+  "//": "Reglamentos de Pokémon Champions, del más antiguo al más nuevo. El último con datos es el que la web enseña por defecto. start: inicio oficial (UTC); limitless: código de formato en Limitless, o null si aún no lo tiene (entonces se toman los torneos etiquetados con el código anterior o como CUSTOM desde el inicio).",
+  "formats": [
+    { "id": "M-A", "start": null, "limitless": "M-A" },
+    { "id": "M-B", "start": "2026-06-17T02:00:00Z", "limitless": "M-B" },
+    { "id": "M-C", "start": "2026-09-09T02:00:00Z", "limitless": "M-C" },
+    { "id": "M-D", "start": "2026-12-02T02:00:00Z", "limitless": null }
+  ]
+}

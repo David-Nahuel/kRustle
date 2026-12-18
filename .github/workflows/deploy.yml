@@ -3,9 +3,10 @@
 #
 # - A diario, para recoger los torneos nuevos de Limitless.
 # - En cada push a main que toque la web, el pipeline o este workflow.
-# - A mano desde "Run workflow" (con otro formato si hace falta).
+# - A mano desde "Run workflow".
 #
-# El formato se cambia con la variable de repositorio KRUSTLE_FORMAT (Settings → Variables).
+# Los formatos (reglamentos) están en pipeline/formats.json: se generan todos y la web enseña el
+# más reciente por defecto. Cuando salga uno nuevo, se añade ahí con su fecha de inicio.
 # Secretos necesarios (Settings → Secrets): VERCEL_TOKEN, VERCEL_ORG_ID y VERCEL_PROJECT_ID.
 name: Desplegar
 
@@ -20,9 +21,6 @@ on:
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
     inputs:
-      format:
-        description: "Formato de Limitless (M-C, M-D...)"
-        required: false
       accept_drop:
         description: "Aceptar caída de datos (publicar aunque haya bastantes menos equipos que antes)"
         type: boolean
@@ -50,7 +48,10 @@ jobs:
     # La primera descarga de un formato tarda ~1 h por el rate limit de Limitless (50 peticiones / 5 min).
     timeout-minutes: 180
     env:
-      FORMAT: ${{ inputs.format || vars.KRUSTLE_FORMAT || 'M-C' }}
+      # Torneos que se descargan como mucho en una ejecución (~80 min), los más recientes primero:
+      # un formato antiguo que aún no está en caché se completa en varios días sin pasarse del
+      # tiempo ni retrasar el vigente.
+      MAX_TOURNAMENTS: 400
       ACCEPT_DROP: ${{ inputs.accept_drop && '--accept-drop' || '' }}
     steps:
       - uses: actions/checkout@v7
@@ -71,11 +72,12 @@ jobs:
           key: pipeline-${{ github.run_id }}
           restore-keys: pipeline-
 
-      # Si Limitless, Smogon o un sprite fallan, se sigue con lo que haya en caché y se avisa
+      # El dex de Showdown se refresca para que los Pokémon de un reglamento nuevo entren en el
+      # roster. Si Limitless, Showdown, Smogon o un sprite fallan, se sigue con lo que haya en caché y se avisa
       # con una anotación en el resumen de la ejecución. Si la muestra sale vacía o con muchos
       # menos equipos que la anterior, falla y se queda la versión publicada (ver accept_drop).
       - name: Datos (Limitless, Smogon, Showdown, PokeAPI) y sprites
-        run: cargo run --release --manifest-path pipeline/Cargo.toml -- update --format "$FORMAT" $ACCEPT_DROP
+        run: cargo run --release --manifest-path pipeline/Cargo.toml -- update --refresh-dex --max "$MAX_TOURNAMENTS" $ACCEPT_DROP
 
       - uses: actions/setup-node@v7
         with:
@@ -103,7 +105,7 @@ jobs:
           {
             echo '### Acierto de la inferencia'
             echo '```'
-            npm run validate --silent -- "$FORMAT"
+            npm run validate --silent
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

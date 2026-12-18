@@ -1,4 +1,4 @@
-import { Injectable, computed, resource } from '@angular/core';
+import { Injectable, computed, resource, signal } from '@angular/core';
 
 import { GEN, abilitiesByUsage, previewSpecies } from '../../engine/champions';
 import {
@@ -17,12 +17,53 @@ async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-/** Datos del formato vigente (los JSON que genera el pipeline), cargados una vez. */
+/** `index.json`: los formatos con datos, del más nuevo al más antiguo. */
+interface FormatIndex {
+  current: string;
+  /** Sin él (datos de antes de que hubiera varios), solo el vigente. */
+  formats?: string[];
+}
+
+/**
+ * Datos de un formato (los JSON que genera el pipeline): por defecto el vigente. Los anteriores se
+ * eligen desde Meta y la elección no se guarda: al volver a abrir la app, otra vez el vigente.
+ */
 @Injectable({ providedIn: 'root' })
 export class MetagameService {
+  private readonly index = resource({
+    loader: ({ abortSignal }) => getJson<FormatIndex>('index.json', abortSignal),
+  });
+  /** Formato elegido a mano; sin elegir, el vigente. */
+  private readonly chosen = signal<string | undefined>(undefined);
+
+  /** El formato vigente (el más reciente con datos). */
+  readonly currentFormat = computed(() =>
+    this.index.hasValue() ? this.index.value().current : undefined,
+  );
+  /** Formatos con datos, del más nuevo al más antiguo. */
+  readonly formats = computed(() => {
+    if (!this.index.hasValue()) return [];
+    const { current, formats } = this.index.value();
+    return formats?.length ? formats : [current];
+  });
+  /** El formato que se usa en toda la app. */
+  readonly format = computed(() => {
+    const chosen = this.chosen();
+    return chosen && this.formats().includes(chosen) ? chosen : this.currentFormat();
+  });
+  /** Se está viendo un formato anterior. */
+  readonly pastFormat = computed(() => {
+    const format = this.format();
+    return !!format && format !== this.currentFormat();
+  });
+
+  selectFormat(format: string): void {
+    this.chosen.set(format === this.currentFormat() ? undefined : format);
+  }
+
   private readonly data = resource({
-    loader: async ({ abortSignal }) => {
-      const { current } = await getJson<{ current: string }>('index.json', abortSignal);
+    params: () => this.format(),
+    loader: async ({ params: current, abortSignal }) => {
       const [meta, usage, teams, spreads, roster] = await Promise.all([
         getJson<Meta>(`${current}/meta.json`, abortSignal),
         getJson<SpeciesUsage[]>(`${current}/usage.json`, abortSignal),
@@ -36,8 +77,8 @@ export class MetagameService {
   });
 
   readonly metagame = computed(() => (this.data.hasValue() ? this.data.value() : undefined));
-  readonly loading = this.data.isLoading;
-  readonly error = computed(() => this.data.error()?.message);
+  readonly loading = computed(() => this.index.isLoading() || this.data.isLoading());
+  readonly error = computed(() => (this.index.error() ?? this.data.error())?.message);
 
   /** Habilidades posibles de la especie, las más usadas en torneos primero. */
   abilitiesFor(species: string): string[] {
@@ -51,7 +92,8 @@ export class MetagameService {
 
   /** Vuelve a intentar la carga (p. ej. tras perder la conexión). */
   reload(): void {
-    this.data.reload();
+    if (this.index.error()) this.index.reload();
+    else this.data.reload();
   }
 
   /** Objetos y movimientos legales en Champions, por orden alfabético (para el editor de equipo). */

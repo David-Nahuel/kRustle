@@ -18,7 +18,10 @@ import { SPECIES_PRIOR_GAMES, matchupFeatures } from '../src/engine/versus.ts';
 
 const HELD_OUT_TOURNAMENTS = 15;
 
-const format = process.argv[2] ?? 'M-C';
+// Sin formato, el vigente (el que la web carga por defecto).
+const format: string =
+  process.argv[2] ||
+  JSON.parse(readFileSync(new URL('../public/data/index.json', import.meta.url), 'utf8')).current;
 const limit = Number(process.argv[3] ?? Infinity);
 const dir = new URL(`../public/data/${format}/`, import.meta.url);
 const read = (name: string) => JSON.parse(readFileSync(new URL(name, dir), 'utf8'));
