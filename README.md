@@ -26,6 +26,9 @@ Herramientas para Pokémon Champions (VGC):
   ataque que no usa, como Jolly en un atacante físico). Se guardan por especie en el navegador.
 - **Búsqueda por jugador**: si sabes contra quién juegas (usuario de Limitless), ves sus equipos
   anteriores, cargas uno con un toque y la inferencia usa sus propios sets.
+- **Formatos**: por defecto, los datos del reglamento vigente (el último con torneos). Desde Meta
+  se puede ver uno anterior; vale para toda la app, con un aviso arriba para volver, y no se
+  guarda: al abrir la app de nuevo, otra vez el vigente.
 - **Meta**: uso y winrate de cada Pokémon, si sube o baja (última semana frente a las tres
   anteriores), sus sets y compañeros habituales, contra qué le va bien o mal según los
   enfrentamientos reales, y las parejas y tríos más usados. Desde la ficha se añade al equipo rival.
@@ -99,9 +102,9 @@ PokeAPI       ──┘   descarga incremental · normalización · agregación 
 
 ```sh
 cd pipeline
-cargo run --release -- update              # fetch + build del formato por defecto (M-C)
-cargo run --release -- fetch --format M-C  # solo descargar lo nuevo
-cargo run --release -- build --format M-C  # solo regenerar los JSON desde la caché
+cargo run --release -- update              # fetch + build de todos los formatos de formats.json
+cargo run --release -- fetch --format M-D  # solo descargar lo nuevo (de un formato)
+cargo run --release -- build               # solo regenerar los JSON desde la caché
 cargo run --release -- sprites             # generar los sprites que falten
 cargo run --release -- icons               # favicon e iconos de la app desde web/branding/kRustle-icon.png
 cargo test
@@ -109,8 +112,14 @@ cargo test
 
 - **Rate limit**: Limitless permite 50 peticiones cada 5 minutos. La caché (`pipeline/cache/`) guarda
   cada torneo descargado, así que solo la primera ejecución de un formato es lenta (~1 h).
-- **Filtrado**: se ignoran torneos de menos de 8 jugadores, variantes (Monotype, UU, LC...) y los que
-  en el nombre indican otra regulación distinta a la del formato pedido.
+- **Formatos**: cada reglamento (M-A, M-B, M-C, M-D...) se genera por separado, con los de
+  `pipeline/formats.json` (su fecha de inicio y su código en Limitless). El código de Limitless no
+  basta: cuando sale un reglamento, Limitless tarda en tener el suyo y los organizadores siguen
+  usando el anterior o CUSTOM. Así que un torneo es del reglamento que dice su nombre ("Reg M-D",
+  "M/D", "REG MD") y, si no lo dice, del vigente en su fecha. Mientras un reglamento no tenga código
+  propio se toman los torneos con el código anterior desde su inicio, y los CUSTOM solo si el nombre
+  dice el reglamento. `index.json` lista los formatos con datos; el más reciente es el vigente.
+- **Filtrado**: se ignoran torneos de menos de 8 jugadores y variantes (Monotype, UU, LC...).
 - **Normalización**: los nombres se escriben a mano en Limitless ("Rock Slides", "Citrus Berry").
   Se resuelven contra el dex de Showdown: primero alias, luego coincidencia exacta y después
   una búsqueda aproximada conservadora. El informe `pipeline/cache/report-<formato>.json` lista
@@ -165,7 +174,7 @@ cd web
 npm install
 npm start        # http://localhost:4200
 npm test         # tests del motor (Vitest)
-npm run validate # acierto de la inferencia de sets con datos reales (M-C por defecto)
+npm run validate # acierto de la inferencia de sets con datos reales (el formato vigente por defecto)
 npm run validate-pick -- M-C 400 # si el recomendador predice quién gana (tarda; ver abajo)
 npm run e2e      # pruebas de humo sobre el build (tras `ng build`; usa Edge, o PW_CHANNEL=chrome)
 ```
@@ -243,7 +252,10 @@ cada push a `main` que toque la web o el pipeline, y a mano desde *Run workflow*
    datos de la caché del último despliegue (sin descargar nada): un cambio que las rompa se ve en el
    PR y no al publicar. Si GitHub ha borrado esa caché, se avisa y se saltan.
 2. Restaura la caché de Actions (respuestas de Limitless y sprites ya descargados).
-3. `update`: datos del formato, roster, nombres traducidos y sprites.
+3. `update`: datos de cada formato, roster (con el dex de Showdown refrescado), nombres traducidos
+   y sprites. Descarga como mucho 400 torneos por ejecución, los más recientes primero: un formato
+   antiguo que aún no está en caché se completa en unos días sin retrasar el vigente. Si falla el
+   formato vigente no se publica; si falla uno anterior, se publica sin él y se avisa.
 4. Build de la web y prueba de humo (`npm run e2e`): con los datos nuevos, cada página arranca y
    pinta lo principal sin errores. Si falla, no se publica.
 5. Sube `dist/` a Vercel ya construido (`vercel deploy --prebuilt`, Build Output API con la
@@ -275,8 +287,9 @@ podido resolver (candidatos para `aliases.json`) y el acierto de la inferencia c
 
 ### Cambio de formato
 
-Cuando salga una regulación nueva, cambia la variable de repositorio `KRUSTLE_FORMAT` en GitHub
-(o lanza el workflow *Desplegar* a mano con el formato nuevo).
+Cuando salga una regulación nueva, se añade a `pipeline/formats.json` con su fecha de inicio (UTC) y
+`"limitless": null`; cuando Limitless tenga su código, se pone ahí. En cuanto tenga torneos pasa a
+ser el formato por defecto de la web, y el anterior queda en las pestañas de Meta.
 
 ## Logo
 

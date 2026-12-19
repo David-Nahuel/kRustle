@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::dex::{Aliases, Dex, Kind, Normalizer};
+use crate::formats::Formats;
 use crate::limitless::{self, Cache, DeckMon, Record, Tournament};
 use crate::roster::Roster;
 
@@ -89,23 +90,27 @@ struct Report {
     not_in_champions: BTreeMap<String, u32>,
 }
 
+/// Genera los JSON de un formato en `out_root/<formato>`. Devuelve `false` (sin escribir nada)
+/// si el formato aún no tiene ningún equipo y nunca se había generado: un reglamento que acaba de
+/// empezar.
 pub fn build(
     cache_root: &Path,
     aliases_path: &Path,
     out_root: &Path,
+    formats: &Formats,
     format: &str,
     roster: Option<&Roster>,
     opts: &BuildOptions,
-) -> Result<()> {
+) -> Result<bool> {
     let dex = Dex::load(cache_root)?;
     let mut norm = Normalizer::new(&dex, Aliases::load(aliases_path)?);
     let cache = Cache::new(cache_root);
     let mut report = Report::default();
 
-    let list = cache.load_list(format)?;
+    let list = cache.load_candidates(formats, format)?;
     let mut candidates: Vec<&Tournament> = Vec::new();
     for t in &list {
-        if let Some(reason) = limitless::exclusion_reason(t, format, opts.min_players) {
+        if let Some(reason) = limitless::exclusion_reason(t, format, formats, opts.min_players) {
             report
                 .excluded_tournaments
                 .insert(format!("{} [{}]", t.name, t.id), reason);
@@ -249,6 +254,12 @@ pub fn build(
     // Antes de escribir nada: si la muestra no es fiable, se queda la versión publicada.
     let report_path = cache_root.join(format!("report-{format}.json"));
     let previous_teams = previous_teams(&report_path);
+    if teams.is_empty() && previous_teams.is_none() {
+        crate::warn(&format!(
+            "{format}: todavía no hay equipos (¿reglamento recién empezado?); no se genera"
+        ));
+        return Ok(false);
+    }
     check_sample(format, previous_teams, teams.len(), opts.accept_drop)?;
 
     let out_dir = out_root.join(format);
@@ -287,11 +298,6 @@ pub fn build(
     limitless::write_atomic(
         &out_dir.join("meta.json"),
         &serde_json::to_string_pretty(&meta)?,
-    )?;
-    // La web lee aquí qué formato cargar: el último construido es el vigente.
-    limitless::write_atomic(
-        &out_root.join("index.json"),
-        &serde_json::to_string_pretty(&serde_json::json!({ "current": format }))?,
     )?;
 
     let mut unresolved: Vec<(String, u32)> = norm.unresolved.into_iter().collect();
@@ -332,7 +338,7 @@ pub fn build(
     for (name, n) in report.unresolved_names.iter().take(10) {
         println!("    {n:>5}× {name}");
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Peso de un equipo: lo reciente y lo que gana cuenta más. La web lo recalcula igual

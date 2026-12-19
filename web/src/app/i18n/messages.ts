@@ -25,6 +25,11 @@ const en = {
   'data.error': 'Could not load the format data: {error}',
   'data.loading': 'Loading format data…',
   'data.retry': 'Try again',
+  'format.label': 'Format',
+  'format.current': '{format} · current',
+  'format.pastNotice':
+    'Showing {format}, a previous format. The whole app (calc, pick, threats...) uses its data until you go back.',
+  'format.backToCurrent': 'Back to {format}',
   'update.ready': 'A new version of kRustle is available.',
   'update.reload': 'Reload',
 
@@ -479,6 +484,11 @@ const es: Record<MessageKey, string> = {
   'data.error': 'No se pudieron cargar los datos del formato: {error}',
   'data.loading': 'Cargando datos del formato…',
   'data.retry': 'Reintentar',
+  'format.label': 'Formato',
+  'format.current': '{format} · actual',
+  'format.pastNotice':
+    'Estás viendo {format}, un formato anterior. Toda la app (calculadora, selección, amenazas...) usa sus datos hasta que vuelvas.',
+  'format.backToCurrent': 'Volver a {format}',
   'update.ready': 'Hay una versión nueva de kRustle.',
   'update.reload': 'Recargar',
 

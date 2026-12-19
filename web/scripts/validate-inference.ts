@@ -1,7 +1,7 @@
 // Mide el acierto de la inferencia de sets con datos reales: separa los torneos más recientes,
 // infiere los sets de sus equipos usando solo los anteriores y compara con lo que llevaban.
 //
-//   npm run validate -- [formato] [boost1,boost2,...]
+//   npm run validate -- [formato (por defecto, el vigente)] [boost1,boost2,...]
 //   npm run validate -- M-C 0,1,2.5
 import { readFileSync } from 'node:fs';
 
@@ -11,7 +11,10 @@ import { type DecodedSet, type TeamsFile, buildMetagame } from '../src/engine/me
 const HELD_OUT_TOURNAMENTS = 15;
 const DEFAULT_BOOST = 2.5;
 
-const format = process.argv[2] ?? 'M-C';
+// Sin formato, el vigente (el que la web carga por defecto).
+const format: string =
+  process.argv[2] ||
+  JSON.parse(readFileSync(new URL('../public/data/index.json', import.meta.url), 'utf8')).current;
 const boosts = (process.argv[3] ?? `0,${DEFAULT_BOOST}`).split(',').map(Number);
 const dir = new URL(`../public/data/${format}/`, import.meta.url);
 const meta = JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8'));

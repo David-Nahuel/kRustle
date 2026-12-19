@@ -51,6 +51,22 @@
 </header>
 
 <main class="mx-auto max-w-5xl px-4 py-5">
+  <!-- Un formato anterior elegido en Meta vale para toda la app: que no pase desapercibido. -->
+  @if (data.pastFormat()) {
+    <div
+      class="mb-4 flex items-center gap-3 rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 text-sm text-sky-100"
+      role="status"
+    >
+      <p class="min-w-0 flex-1">{{ t('format.pastNotice', { format: data.format() ?? '' }) }}</p>
+      <button
+        type="button"
+        class="shrink-0 rounded-lg px-3 py-1.5 font-semibold ring-1 ring-sky-400/50 hover:bg-sky-400/10"
+        (click)="data.selectFormat(data.currentFormat()!)"
+      >
+        {{ t('format.backToCurrent', { format: data.currentFormat() ?? '' }) }}
+      </button>
+    </div>
+  }
   <router-outlet />
 </main>
 

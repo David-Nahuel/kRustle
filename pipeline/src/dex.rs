@@ -42,7 +42,9 @@ pub fn to_id(s: &str) -> String {
         .collect()
 }
 
-/// Descarga los ficheros del dex que falten (o todos con `refresh`).
+/// Descarga los ficheros del dex que falten (o todos con `refresh`, que es como entran los
+/// Pokémon de un reglamento nuevo en el roster). Si Showdown falla al refrescar, se sigue con lo
+/// que ya había.
 pub fn ensure_downloaded(cache_root: &Path, refresh: bool) -> Result<()> {
     let dir = cache_root.join("dex");
     fs::create_dir_all(&dir)?;
@@ -55,10 +57,16 @@ pub fn ensure_downloaded(cache_root: &Path, refresh: bool) -> Result<()> {
         println!("Descargando de Showdown: {remote}");
         let body = http
             .get(format!("{SHOWDOWN}/{remote}"))
-            .send()?
-            .error_for_status()?
-            .bytes()?;
-        crate::limitless::write_atomic(&path, &body)?;
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.bytes());
+        match body {
+            Ok(body) => crate::limitless::write_atomic(&path, &body)?,
+            Err(e) if path.exists() => crate::warn(&format!(
+                "Showdown no responde ({e}): se usa {file} ya descargado"
+            )),
+            Err(e) => return Err(e.into()),
+        }
     }
     Ok(())
 }

@@ -32,7 +32,7 @@ const LINKS: { path: string; label: MessageKey }[] = [
   templateUrl: './app.html',
 })
 export class App {
-  private readonly data = inject(MetagameService);
+  protected readonly data = inject(MetagameService);
   protected readonly undo = inject(UndoService);
   protected readonly i18n = inject(I18n);
   protected readonly t = this.i18n.t;

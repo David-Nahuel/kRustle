@@ -1,9 +1,13 @@
-import { Generations, toID } from '@smogon/calc';
+import { toID } from '@smogon/calc';
 
+import { championsGeneration } from './calc-data';
 import type { SpeciesUsage } from './metagame';
 
-/** Pokémon Champions es la "generación 0" de @smogon/calc: nivel 50 fijo y Stat Points en lugar de EVs. */
-export const GEN = Generations.get(0);
+/**
+ * Pokémon Champions es la "generación 0" de @smogon/calc: nivel 50 fijo y Stat Points en lugar de
+ * EVs. Se completa con lo que añadió el reglamento M-D y la librería aún no trae (`calc-data.ts`).
+ */
+export const GEN = championsGeneration();
 
 export const SP_PER_STAT = 32;
 export const SP_TOTAL = 66;
